@@ -1343,6 +1343,12 @@ describe("unpack command", () => {
       assert.match(config, /^mpackage = \[\[Fallback\]\]$/m)
       assert.doesNotMatch(config, /^version\b/m)
     })
+
+    it("writes that config.lua beside the package xml", async() => {
+      const zip = new AdmZip(path.join(dir, "build", "Fallback.mpackage"))
+      const beside = await readFile(path.join(dir, "build", "config.lua"), "utf8")
+      assert.equal(beside, zip.readAsText("config.lua"))
+    })
   })
 
   describe("mfile that isn't plain JSON", () => {

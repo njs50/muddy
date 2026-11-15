@@ -773,14 +773,15 @@ export default class Muddy {
   }
 
   /**
-   * Creates the final .mpackage zip file from the work directory.
+   * Creates the final .mpackage zip file from the work directory, and copies
+   * the package XML and config.lua into the build directory beside it.
    *
    * @private
    * @param {object} ctx - The context object
    * @returns {Promise<unknown>} The context object
    */
   #closeTheBarnDoor = async ctx => {
-    const {mfile, projectDirectory, workDirectory, xmlFile} = ctx
+    const {mfile, projectDirectory, workDirectory, xmlFile, configFile} = ctx
 
     const mpackage = new AdmZip()
 
@@ -807,6 +808,14 @@ export default class Muddy {
     await xmlFile.copy(destXmlFile.path)
     const xmlSize = await xmlFile.size()
     glog.info(c`{<B}${destXmlFile.path}{B>} written to disk (${xmlSize.toLocaleString()} bytes)`)
+
+    const destConfigFile = buildDirectory.getFile(configFile.name)
+    if(await destConfigFile.exists)
+      await destConfigFile.delete()
+
+    await configFile.copy(destConfigFile.path)
+    const configSize = await configFile.size()
+    glog.info(c`{<B}${destConfigFile.path}{B>} written to disk (${configSize.toLocaleString()} bytes)`)
 
     return Object.assign(ctx, {mpackageFile})
   }
