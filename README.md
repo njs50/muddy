@@ -146,21 +146,33 @@ same directory, using the same formatting-preserving rewrite. If there's no
 `package.json` (or it has no `version` key), the mfile is still bumped and you
 get a warning that nothing was synced; add `--no-warn` to suppress it.
 
-### Unpack an mpackage
+### Unpack an mpackage or a module
 
-**muddy** also runs in reverse: hand it a built `.mpackage` and it explodes it
-back into an editable muddy project — `src/<type>/` definitions, their `.lua`
-files, nested folders, resources, and a reconstructed `mfile`. Muddy, but
-backwards. (Yes, a bit like [DeMuddler](https://github.com/Edru2/DeMuddler) —
-imitation is the sincerest form, and all that.)
+**muddy** also runs in reverse: hand it a built `.mpackage`, or the `.xml`
+Mudlet saves for a module, and it explodes it back into an editable muddy
+project — `src/<type>/` definitions, their `.lua` files, nested folders,
+resources, and a reconstructed `mfile`. A module `.xml` is the same package
+document the zip carries. Muddy, but backwards. (Yes, a bit like
+[DeMuddler](https://github.com/Edru2/DeMuddler) — imitation is the sincerest
+form, and all that.)
 
 ```shell
-# Unpack into ./MyPackage (named after the .mpackage)
+# Unpack into ./MyPackage (named after the file)
 muddy unpack MyPackage.mpackage
 
 # ...or into a directory you name
 muddy unpack MyPackage.mpackage some/where
+
+# A Mudlet module .xml, named after the file
+muddy unpack MyModule.xml
+
+# The same, restoring version, author, title, and description from a config.lua
+muddy unpack MyModule.xml --config config.lua
 ```
+
+A module file has no `config.lua` of its own. The package name is the file
+name, and `mfile` records that. Pass `--config` when you have the metadata
+and want it restored.
 
 It reconstructs the project the way you'd expect — definitions, scripts,
 load-order within each list, folders, resources, and metadata all come back —

@@ -208,20 +208,23 @@ const arr = value =>
 const listOf = (container, tag) => arr(container?.[tag]).map(text)
 
 /**
- * Unpacks a Mudlet `.mpackage` back into a muddy project — the inverse of the
+ * Unpacks a Mudlet package back into a muddy project — the inverse of the
  * Muddy package builder.
  *
- * Extracts the archive, parses the MudletPackage XML into per-type module
- * trees, and writes them back out as the `src/<kind>/<kind>.json` + `.lua`
- * layout muddy consumes. Resources, the icon, and package metadata (mfile,
- * README) are reconstructed alongside.
+ * A `.mpackage` is a zip of the MudletPackage XML, a `config.lua`, and any
+ * resource files. A module `.xml` is that same document on its own: Mudlet
+ * does not require the metadata, so a `config.lua` is read only when one is
+ * supplied. Either way the XML is parsed into per-type module trees and
+ * written back out as the `src/<kind>/<kind>.json` + `.lua` layout muddy
+ * consumes. Resources, the icon, and package metadata (mfile, README) are
+ * reconstructed from whatever the input actually carried.
  */
 export default class Unpack {
   /** @type {DirectoryObject} */
   #temp
   /** @type {DirectoryObject} */
   #projectDirectory
-  /** @type {{ helper: boolean, readme: boolean }} */
+  /** @type {{ helper: boolean, readme: boolean, config: FileObject|null }} */
   #options
   /**
    * Names taken in each directory so far, keyed by path, then by lower-cased
@@ -241,16 +244,17 @@ export default class Unpack {
   #bareFolders = new Map()
 
   /**
-   * Unpacks an mpackage into a project directory.
+   * Unpacks an mpackage, or a Mudlet module `.xml`, into a project directory.
    *
-   * @param {FileObject} mpackageFile - The `.mpackage` archive to unpack
+   * @param {FileObject} mpackageFile - The `.mpackage` archive, or module `.xml`, to unpack
    * @param {DirectoryObject} projectDirectory - The target project directory
    * @param {Glog} log - Logger instance for output
    * @param {object} [options] - Unpack options
    * @param {boolean} [options.helper=true] - Emit a MuddyHelper.lua watcher script
    * @param {boolean} [options.readme=false] - Write the package description to README.md instead of mfile
+   * @param {FileObject|null} [options.config=null] - `config.lua` to read when unpacking a module `.xml`
    * @returns {Promise<DirectoryObject>} The populated project directory
-   * @throws {Sass} If the archive cannot be processed
+   * @throws {Sass} If the package cannot be processed
    */
   async run(mpackageFile, projectDirectory, log, options={}) {
     Valid.type(mpackageFile, "FileObject")
@@ -258,9 +262,12 @@ export default class Unpack {
     Valid.type(log, "Glog")
     Valid.type(options, "Object|Null")
 
-    const {helper=true, readme=false} = options ?? {}
+    const {helper=true, readme=false, config=null} = options ?? {}
 
-    this.#options = {helper, readme}
+    if(config !== null)
+      Valid.type(config, "FileObject")
+
+    this.#options = {helper, readme, config}
     this.#projectDirectory = projectDirectory
 
     const temp = mkdtempSync(path.join(os.tmpdir(), "unmuddy-"))
@@ -286,7 +293,7 @@ export default class Unpack {
   async setup(builder) {
     try {
       builder
-        .do("Extract .mpackage", this.#extractMpackage)
+        .do("Stage the package", this.#extractMpackage)
         .do("Find config.lua", this.#findConfigLua)
         .do("Get the mpackage name", this.#getMpackageName)
         .do("Find the package XML file", this.#findPackageXml)
@@ -303,14 +310,44 @@ export default class Unpack {
   }
 
   /**
-   * Extracts the `.mpackage` archive into the temporary work directory.
+   * A module `.xml` is the MudletPackage document itself. Anything else is a
+   * `.mpackage` zip.
+   *
+   * @private
+   * @param {FileObject} file - The file being unpacked
+   * @returns {boolean} Whether the file is a module XML document
+   */
+  #isModuleXml = file => file.extension.toLowerCase() === ".xml"
+
+  /**
+   * Stages the package for the steps that follow.
+   *
+   * A `.mpackage` is extracted into the temporary work directory. A module
+   * `.xml` is used in place: there is no archive to open, and `--config` is
+   * the only way metadata arrives.
    *
    * @private
    * @param {object} ctx - The context object
    * @returns {object} The context object
+   * @throws {Sass} If `--config` is given for a `.mpackage`
    */
   #extractMpackage = ctx => {
     const {mpackageFile} = ctx
+
+    if(this.#isModuleXml(mpackageFile)) {
+      glog.info(c`Reading module {<B}${mpackageFile.name}{B>}`)
+
+      ctx.moduleXml = true
+      ctx.xmlFile = mpackageFile
+
+      return ctx
+    }
+
+    if(this.#options.config) {
+      throw Sass.new(
+        "--config applies to a module .xml. A .mpackage already includes its metadata."
+      )
+    }
 
     glog.info(c`Extracting {<B}${mpackageFile.name}{B>}`)
     new AdmZip(mpackageFile.path).extractAllTo(this.#temp.path, true)
@@ -319,14 +356,38 @@ export default class Unpack {
   }
 
   /**
-   * Reads the archive's `config.lua` into the context, failing if it is absent.
+   * Reads package metadata into `configData`.
+   *
+   * A `.mpackage` always carries `config.lua`. A module `.xml` has none unless
+   * one was supplied: the file name is then the whole of the metadata, written
+   * as a one-field `config.lua` so the rest of the pipeline stays the same.
    *
    * @private
    * @param {object} ctx - The context object
    * @returns {Promise<object>} Context with `configData` (trimmed file text)
-   * @throws {Sass} If no config.lua exists in the archive
+   * @throws {Sass} If an archive has no config.lua, or a supplied metadata file is missing
    */
   #findConfigLua = async ctx => {
+    if(ctx.moduleXml) {
+      const configFile = this.#options.config
+
+      if(!configFile) {
+        ctx.configData = `mpackage = ${Lua.longString(ctx.mpackageFile.module)}\n`
+
+        return ctx
+      }
+
+      glog.info(c`Reading {other}${configFile.name}{/}`)
+
+      if(!(await configFile.exists))
+        throw Sass.new(`No metadata file '${configFile.path}'.`)
+
+      ctx.configData = (await configFile.read()).trim()
+      glog.success(c`Found {other}${configFile.name}{/}`)
+
+      return ctx
+    }
+
     glog.info(c`Looking for {other}config.lua{/}`)
 
     const configLua = this.#temp.getFile("config.lua")
@@ -344,20 +405,33 @@ export default class Unpack {
   /**
    * Extracts the package name from the `mpackage` field of config.lua.
    *
+   * A supplied metadata file for a module may omit that field. The file name
+   * stands in for it. An archive's config.lua has to carry it.
+   *
    * @private
    * @param {object} ctx - The context object
    * @returns {object} Context with `packageName`
-   * @throws {Sass} If no `mpackage` field is found in config.lua
+   * @throws {Sass} If an archive's config.lua has no `mpackage` field
    */
   #getMpackageName = ctx => {
-    glog.info("Extracting package name from config.lua")
+    // A module with no metadata file already has its name staged as config
+    // data. Announcing a config.lua there would be describing a file we invented.
+    if(!ctx.moduleXml || this.#options.config)
+      glog.info("Extracting package name from config.lua")
 
     const {mpackage} = this.#parseConfig(ctx.configData)
 
-    if(!mpackage)
+    if(mpackage) {
+      ctx.packageName = mpackage
+    } else if(ctx.moduleXml) {
+      ctx.packageName = ctx.mpackageFile.module
+      glog.info(
+        c`No {other}mpackage{/} field in the metadata; ` +
+        c`using {other}${ctx.packageName}{/}`
+      )
+    } else {
       throw Sass.new("No 'mpackage' field found in config.lua")
-
-    ctx.packageName = mpackage
+    }
 
     glog.success(c`Package name is {other}${ctx.packageName}{/}`)
 
@@ -373,6 +447,10 @@ export default class Unpack {
    * @throws {Sass} If the named XML file is not found in the archive
    */
   #findPackageXml = async ctx => {
+    // A module .xml is the document itself, already chosen while staging.
+    if(ctx.xmlFile)
+      return ctx
+
     const {packageName} = ctx
     const fileName = `${packageName}.xml`
 
@@ -956,6 +1034,10 @@ export default class Unpack {
    * @returns {Promise<object>} The context object
    */
   #reconstructResources = async ctx => {
+    // A module .xml bundles nothing beside itself.
+    if(ctx.moduleXml)
+      return ctx
+
     const {xmlFile, srcDirectory} = ctx
     const found = await this.#temp.glob("**/*")
 
@@ -1010,9 +1092,16 @@ export default class Unpack {
     const mfile = {}
     const toReadme = this.#options.readme && Boolean(config.description)
 
+    // The name was resolved earlier: from config.lua when it has one, and from
+    // the module file name when a supplied metadata file leaves it out.
+    mfile.package = ctx.packageName
+
     // Restore each carried field to its mfile home, verbatim. When --readme was
     // requested, the description is diverted to README.md (below) instead.
     for(const [configKey, mfileField] of Mfile.CONFIG_TO_MFILE) {
+      if(configKey === "mpackage")
+        continue
+
       if(toReadme && configKey === "description")
         continue
 

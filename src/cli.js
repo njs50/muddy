@@ -60,11 +60,16 @@ void (async() => {
 
     program
       .command("unpack")
-      .description("Unpack an .mpackage into a muddy project directory.")
-      .addArgument(new Argument("<mpackage>", "Path to the .mpackage file."))
-      .addArgument(new Argument("[directory]", "Target project directory (defaults to the package file name)."))
+      .description("Unpack a .mpackage or a Mudlet module .xml into a muddy project directory.")
+      .addArgument(new Argument("<file>", "Path to a .mpackage archive or a module .xml."))
+      .addArgument(new Argument("[directory]", "Target project directory (defaults to the file name)."))
       .option("--no-helper", "Do not emit a <Package>.MuddyHelper.lua watcher script.")
       .option("--readme", "Write the package description to README.md instead of mfile.")
+      .option(
+        "--config <file>",
+        "config.lua to read when unpacking a module .xml. " +
+        "The package name is the file name when this is omitted."
+      )
       .action(unpack)
 
     const versionCmd = program
@@ -144,24 +149,44 @@ void (async() => {
       }
     }
 
-    async function unpack(mpackage, directory, options) {
+    async function unpack(file, directory, options) {
       // Pull in root opts so global flags like --nerd surface to the catch below.
       Object.assign(opts, program.opts())
 
       const cwd = new DirectoryObject(".")
-      const mpackageFile = new FileObject(mpackage, cwd)
+      const packageFile = new FileObject(file, cwd)
 
-      if(!await mpackageFile.exists) {
-        glog.error(`No such mpackage '${mpackage}'.`)
+      if(!await packageFile.exists) {
+        glog.error(`No such file '${file}'.`)
         process.exit(1)
       }
 
-      const target = directory?.trim() || mpackageFile.module
+      const moduleXml = packageFile.extension.toLowerCase() === ".xml"
+      let configFile = null
+
+      if(options.config) {
+        if(!moduleXml) {
+          glog.error(
+            "--config applies to a module .xml. A .mpackage already includes its metadata."
+          )
+          process.exit(1)
+        }
+
+        configFile = new FileObject(options.config, cwd)
+
+        if(!await configFile.exists) {
+          glog.error(`No such metadata file '${options.config}'.`)
+          process.exit(1)
+        }
+      }
+
+      const target = directory?.trim() || packageFile.module
       const projectDirectory = new DirectoryObject(target)
 
-      await new Unpack().run(mpackageFile, projectDirectory, glog, {
+      await new Unpack().run(packageFile, projectDirectory, glog, {
         helper: options.helper,
         readme: options.readme,
+        config: configFile,
       })
     }
 

@@ -1664,4 +1664,135 @@ describe("unpack command", () => {
       assert.match(xml, /<name>A\/B<\/name>[\s\S]*?<mCommand>abcmd<\/mCommand>[\s\S]*?<string>\^ab\$<\/string>/)
     })
   })
+
+  describe("module xml", () => {
+    // A Mudlet module is the MudletPackage document a .mpackage would have
+    // zipped up, saved on its own. There is no config.lua unless one is given.
+    const moduleXml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE MudletPackage>
+<MudletPackage version="1.001">
+  <ScriptPackage>
+    <Script isActive="yes" isFolder="no">
+      <name>Hello</name>
+      <script>hello()</script>
+      <packageName>Mod</packageName>
+      <eventHandlerList>
+        <string>sysInstall</string>
+      </eventHandlerList>
+    </Script>
+  </ScriptPackage>
+</MudletPackage>`
+
+    it("documents module xml unpacking", async() => {
+      const {stdout} = await exec("node", [CLI, "unpack", "--help"])
+
+      assert.match(stdout, /\.xml/)
+      assert.match(stdout, /--config/)
+    })
+
+    it("unpacks a module .xml using the file name as the package name", async() => {
+      const xmlPath = path.join(tmpDir, "Mod.xml")
+      const out = path.join(tmpDir, "mod-out")
+
+      await write(xmlPath, moduleXml)
+
+      const res = await unpack(xmlPath, out, "--no-helper")
+
+      assert.equal(res.code, 0, `unpack failed: ${res.stderr}`)
+
+      const scripts = await readJSON(path.join(out, "src", "scripts", "scripts.json"))
+
+      assert.equal(scripts[0].name, "Hello")
+      assert.deepEqual(scripts[0].eventHandlerList, ["sysInstall"])
+      assert.equal(await readFile(path.join(out, "src", "scripts", "Hello.lua"), "utf8"), "hello()")
+      assert.equal((await readJSON(path.join(out, "mfile"))).package, "Mod")
+      assert.equal(await exists(path.join(out, "src", "resources")), false)
+
+      const built = await build(out)
+
+      assert.equal(built.code, 0, `rebuild failed: ${built.stderr}`)
+      assert.match(
+        await readFile(path.join(out, "build", "Mod.xml"), "utf8"),
+        /<name>Hello<\/name>[\s\S]*hello\(\)/
+      )
+    })
+
+    it("restores metadata from a supplied config.lua", async() => {
+      const xmlPath = path.join(tmpDir, "Named.xml")
+      const configPath = path.join(tmpDir, "mod-config.lua")
+      const out = path.join(tmpDir, "mod-config-out")
+
+      await write(xmlPath, moduleXml)
+      await write(configPath, [
+        "mpackage = [[FromConfig]]",
+        "version = [[2.0.0]]",
+        "author = [[ada]]",
+        "title = [[A Module]]",
+        "",
+      ].join("\n"))
+
+      const res = await unpack(xmlPath, out, "--config", configPath, "--no-helper")
+
+      assert.equal(res.code, 0, `unpack failed: ${res.stderr}`)
+
+      const mfile = await readJSON(path.join(out, "mfile"))
+
+      assert.equal(mfile.package, "FromConfig")
+      assert.equal(mfile.version, "2.0.0")
+      assert.equal(mfile.author, "ada")
+      assert.equal(mfile.title, "A Module")
+      assert.equal(
+        await readFile(path.join(out, "src", "scripts", "Hello.lua"), "utf8"),
+        "hello()"
+      )
+    })
+
+    it("uses the file name when the metadata has no mpackage field", async() => {
+      const xmlPath = path.join(tmpDir, "Fallback.xml")
+      const configPath = path.join(tmpDir, "mod-author.lua")
+      const out = path.join(tmpDir, "mod-fallback-out")
+
+      await write(xmlPath, moduleXml)
+      await write(configPath, "author = [[ada]]\n")
+
+      const res = await unpack(xmlPath, out, "--config", configPath, "--no-helper")
+
+      assert.equal(res.code, 0, `unpack failed: ${res.stderr}`)
+
+      const mfile = await readJSON(path.join(out, "mfile"))
+
+      assert.equal(mfile.package, "Fallback")
+      assert.equal(mfile.author, "ada")
+      assert.match(res.stdout + res.stderr, /No .*mpackage/)
+    })
+
+    it("fails when --config points at a missing file", async() => {
+      const xmlPath = path.join(tmpDir, "MissingCfg.xml")
+
+      await write(xmlPath, moduleXml)
+
+      const res = await unpack(
+        xmlPath, path.join(tmpDir, "mod-missing-config"),
+        "--config", path.join(tmpDir, "no-such-config.lua")
+      )
+
+      assert.notEqual(res.code, 0)
+      assert.match(res.stderr, /No such metadata file/)
+    })
+
+    it("rejects --config for a .mpackage", async() => {
+      const mpackage = path.join(tmpDir, "HasMeta.mpackage")
+      const configPath = path.join(tmpDir, "mod-config.lua")
+
+      await write(mpackage, "not a zip")
+
+      const res = await unpack(
+        mpackage, path.join(tmpDir, "mod-reject-config"),
+        "--config", configPath
+      )
+
+      assert.notEqual(res.code, 0)
+      assert.match(res.stderr, /--config applies to a module/)
+    })
+  })
 })
