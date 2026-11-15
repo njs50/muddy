@@ -1,0 +1,14 @@
+{
+  "name": "@gesslar/toolkit",
+  "version": "6.0.3",
+  "type": "module",
+  "exports": {
+    ".": "./src/node/index.js"
+  },
+  "dependencies": {
+    "@gesslar/colours": "file:../colours",
+    "json5": "^2.2.3",
+    "supports-color": "^11.0.0",
+    "yaml": "^2.9.0"
+  }
+}

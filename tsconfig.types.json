@@ -45,6 +45,7 @@
     "src/Generate.js",
     "src/Unpack.js",
     "src/Version.js",
-    "src/Watch.js"
+    "src/Watch.js",
+    "src/vendor"
   ]
 }

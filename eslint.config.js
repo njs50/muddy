@@ -1,6 +1,9 @@
 import uglify from "@gesslar/uglier"
 
-export default uglify({
-  // defaults to src/
-  with: ["lints-js", "lints-jsdoc", "node"],
-})
+export default [
+  {ignores: ["src/vendor/**"]},
+  ...uglify({
+    // defaults to src/
+    with: ["lints-js", "lints-jsdoc", "node"],
+  }),
+]
