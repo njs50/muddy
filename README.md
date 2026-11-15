@@ -1,5 +1,9 @@
 # muddy
 
+This is a fork of [gesslar/muddy](https://github.com/gesslar/muddy). It removes
+the dependency on npm itself and on the npm `@gesslar` packages. Their source is
+copied into `src/vendor`, so nothing runs a build on install.
+
 <p align="center">
   <img src="mud-128.png" alt="muddy logo">
 </p>
@@ -37,13 +41,15 @@ The only difference between invoking **muddy** over **muddler** is the cli.
 ## Immediate Invocation
 
 ```shell
-npx @gesslar/muddy --help
+npx github:njs50/muddy#vendor-gesslar --help
 ```
 
 ## Install as a dependency, if you want, you don't have to
 
 ```shell
-npm i -d @gesslar/muddy
+npm install github:njs50/muddy#vendor-gesslar
+pnpm add github:njs50/muddy#vendor-gesslar
+yarn add github:njs50/muddy#vendor-gesslar
 ```
 
 ## Features unique to muddy
@@ -207,17 +213,24 @@ _did you know there's a javascript.com?? I just found that out. holy shit._
 
 ## License
 
-`@gesslar/muddy` is released under the [0BSD](LICENSE.txt).
+This fork is released under the [0BSD](LICENSE.txt), the same license as
+[gesslar/muddy](https://github.com/gesslar/muddy).
 
-This package includes or depends on third-party components under their own
-licenses:
+This package includes third-party components under their own licenses.
+`@gesslar/actioneer`, `@gesslar/colours`, `@gesslar/toolkit`, and
+`@gesslar/uglier` are copied into `src/vendor` so installing this package
+does not build or fetch those modules.
 
 | Dependency | License |
 | --- | --- |
 | [@gesslar/actioneer](https://github.com/gesslar/actioneer) | 0BSD |
 | [@gesslar/colours](https://github.com/gesslar/colours) | 0BSD |
 | [@gesslar/toolkit](https://github.com/gesslar/toolkit) | 0BSD |
+| [@gesslar/uglier](https://github.com/gesslar/uglier) | 0BSD |
 | [adm-zip](https://github.com/cthackers/adm-zip) | MIT |
 | [chokidar](https://github.com/paulmillr/chokidar) | MIT |
 | [commander](https://github.com/tj/commander.js) | MIT |
+| [json5](https://github.com/json5/json5) | MIT |
+| [supports-color](https://github.com/chalk/supports-color) | MIT |
 | [xmlbuilder2](https://github.com/oozcitak/xmlbuilder2) | MIT |
+| [yaml](https://github.com/eemeli/yaml) | ISC |

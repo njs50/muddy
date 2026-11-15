@@ -1,4 +1,5 @@
 node_modules/
+types/vendor/
 work/
 dist/
 test/fixtures/**/build/

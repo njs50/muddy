@@ -1,21 +1,23 @@
 {
-  "name": "@gesslar/muddy",
+  "name": "muddy",
   "description": "The red-headed stepchild of muddler.",
   "author": {
-    "name": "gesslar",
-    "url": "https://gesslar.dev"
+    "name": "njs50",
+    "url": "https://github.com/njs50"
   },
   "version": "3.4.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/gesslar/muddy.git"
+    "url": "git+https://github.com/njs50/muddy.git"
   },
   "bin": "./src/cli.js",
   "type": "module",
   "files": [
     "LICENSE.txt",
     "src/**/*.js",
-    "src/templates/*.lua"
+    "src/templates/*.lua",
+    "src/vendor/**/package.json",
+    "src/vendor/**/LICENSE.txt"
   ],
   "keywords": [
     "mud",
@@ -34,34 +36,29 @@
     "node": ">=24"
   },
   "icon": "mud-128.png",
-  "homepage": "https://github.com/gesslar/muddy",
+  "homepage": "https://github.com/njs50/muddy",
   "scripts": {
     "lint": "eslint",
     "lint:fix": "eslint --fix",
-    "types": "tsc -p tsconfig.types.json",
-    "build": "mkdir -pv ./dist && npm pack --pack-destination ./dist/",
-    "update": "npx -y npm-check-updates -u && npm install",
-    "submit": "npm publish --access public --//registry.npmjs.org/:_authToken=\"${NPM_ACCESS_TOKEN}\"",
+    "types": "tsc -p tsconfig.types.json && rm -rf types/vendor",
     "test": "node --test",
     "test:watch": "node --test --watch",
-    "test:unit": "node --test test/unit/**/*.test.js",
-    "pr": "gt submit -p --ai",
-    "patch": "npm version patch",
-    "minor": "npm version minor",
-    "major": "npm version major"
+    "test:unit": "node --test test/unit/**/*.test.js"
   },
-  "packageManager": "npm@12.2.1",
   "dependencies": {
-    "@gesslar/actioneer": "^3.1.1",
-    "@gesslar/colours": "^1.0.0",
-    "@gesslar/toolkit": "^6.0.0",
+    "@gesslar/actioneer": "file:./src/vendor/actioneer",
+    "@gesslar/colours": "file:./src/vendor/colours",
+    "@gesslar/toolkit": "file:./src/vendor/toolkit",
     "adm-zip": "^0.6.1",
     "chokidar": "^6.0.0",
     "commander": "^15.0.0",
-    "xmlbuilder2": "^4.0.3"
+    "json5": "^2.2.3",
+    "supports-color": "^11.0.0",
+    "xmlbuilder2": "^4.0.3",
+    "yaml": "^2.9.0"
   },
   "devDependencies": {
-    "@gesslar/uglier": "^2.4.2",
+    "@gesslar/uglier": "file:./src/vendor/uglier",
     "eslint": "^10.13.0",
     "typescript": "^7.0.2"
   },
@@ -69,8 +66,5 @@
     "eslint-plugin-jsdoc": {
       "typescript": "^6.0.3"
     }
-  },
-  "allowScripts": {
-    "@gesslar/toolkit@5.9.1": true
   }
 }

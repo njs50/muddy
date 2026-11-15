@@ -1,0 +1,8 @@
+{
+  "name": "@gesslar/colours",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./Colours.js"
+  }
+}
