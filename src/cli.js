@@ -68,7 +68,8 @@ void (async() => {
       .option(
         "--config <file>",
         "config.lua to read when unpacking a module .xml. " +
-        "The package name is the file name when this is omitted."
+        "A config.lua beside the .xml is used when this is omitted. " +
+        "The package name is the file name when neither is present."
       )
       .action(unpack)
 

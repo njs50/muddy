@@ -1717,6 +1717,50 @@ describe("unpack command", () => {
       )
     })
 
+    it("reads a config.lua beside the module xml", async() => {
+      const dir = path.join(tmpDir, "beside")
+      const xmlPath = path.join(dir, "Beside.xml")
+      const out = path.join(tmpDir, "beside-out")
+
+      await write(xmlPath, moduleXml)
+      await write(path.join(dir, "config.lua"), [
+        "mpackage = [[BesidePkg]]",
+        "version = [[9.9.9]]",
+        "author = [[bea]]",
+        "",
+      ].join("\n"))
+
+      const res = await unpack(xmlPath, out, "--no-helper")
+
+      assert.equal(res.code, 0, `unpack failed: ${res.stderr}`)
+
+      const mfile = await readJSON(path.join(out, "mfile"))
+
+      assert.equal(mfile.package, "BesidePkg")
+      assert.equal(mfile.version, "9.9.9")
+      assert.equal(mfile.author, "bea")
+    })
+
+    it("prefers --config over a config.lua beside the module", async() => {
+      const dir = path.join(tmpDir, "prefer")
+      const xmlPath = path.join(dir, "Prefer.xml")
+      const out = path.join(tmpDir, "prefer-out")
+      const explicit = path.join(dir, "other.lua")
+
+      await write(xmlPath, moduleXml)
+      await write(path.join(dir, "config.lua"), "mpackage = [[Sibling]]\nversion = [[1.0.0]]\n")
+      await write(explicit, "mpackage = [[Explicit]]\nversion = [[3.0.0]]\n")
+
+      const res = await unpack(xmlPath, out, "--config", explicit, "--no-helper")
+
+      assert.equal(res.code, 0, `unpack failed: ${res.stderr}`)
+
+      const mfile = await readJSON(path.join(out, "mfile"))
+
+      assert.equal(mfile.package, "Explicit")
+      assert.equal(mfile.version, "3.0.0")
+    })
+
     it("restores metadata from a supplied config.lua", async() => {
       const xmlPath = path.join(tmpDir, "Named.xml")
       const configPath = path.join(tmpDir, "mod-config.lua")

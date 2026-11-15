@@ -170,9 +170,9 @@ muddy unpack MyModule.xml
 muddy unpack MyModule.xml --config config.lua
 ```
 
-A module file has no `config.lua` of its own. The package name is the file
-name, and `mfile` records that. Pass `--config` when you have the metadata
-and want it restored.
+A `config.lua` beside the module is read on its own, and its version, author,
+title, and description land in `mfile`. Pass `--config` to use a metadata file
+somewhere else. With neither, the package name is the file name.
 
 It reconstructs the project the way you'd expect — definitions, scripts,
 load-order within each list, folders, resources, and metadata all come back —

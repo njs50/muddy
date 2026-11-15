@@ -213,8 +213,9 @@ const listOf = (container, tag) => arr(container?.[tag]).map(text)
  *
  * A `.mpackage` is a zip of the MudletPackage XML, a `config.lua`, and any
  * resource files. A module `.xml` is that same document on its own: Mudlet
- * does not require the metadata, so a `config.lua` is read only when one is
- * supplied. Either way the XML is parsed into per-type module trees and
+ * does not require the metadata, so a `config.lua` is read when one is
+ * passed with `--config` or sitting beside the `.xml`. Either way the XML
+ * is parsed into per-type module trees and
  * written back out as the `src/<kind>/<kind>.json` + `.lua` layout muddy
  * consumes. Resources, the icon, and package metadata (mfile, README) are
  * reconstructed from whatever the input actually carried.
@@ -323,8 +324,8 @@ export default class Unpack {
    * Stages the package for the steps that follow.
    *
    * A `.mpackage` is extracted into the temporary work directory. A module
-   * `.xml` is used in place: there is no archive to open, and `--config` is
-   * the only way metadata arrives.
+   * `.xml` is used in place: there is no archive to open. Metadata comes
+   * from `--config`, or from a `config.lua` beside the `.xml`.
    *
    * @private
    * @param {object} ctx - The context object
@@ -356,11 +357,36 @@ export default class Unpack {
   }
 
   /**
+   * The metadata file for a module `.xml`. `--config` wins. Otherwise a
+   * `config.lua` in the same directory is used when one is there.
+   *
+   * @private
+   * @param {FileObject} xmlFile - The module XML
+   * @returns {Promise<FileObject|null>} The metadata file, or null when the module has none
+   * @throws {Sass} If `--config` names a file that is not there
+   */
+  #moduleConfig = async xmlFile => {
+    const chosen = this.#options.config
+
+    if(chosen) {
+      if(!(await chosen.exists))
+        throw Sass.new(`No metadata file '${chosen.path}'.`)
+
+      return chosen
+    }
+
+    const beside = xmlFile.parent.getFile("config.lua")
+
+    return await beside.exists ? beside : null
+  }
+
+  /**
    * Reads package metadata into `configData`.
    *
-   * A `.mpackage` always carries `config.lua`. A module `.xml` has none unless
-   * one was supplied: the file name is then the whole of the metadata, written
-   * as a one-field `config.lua` so the rest of the pipeline stays the same.
+   * A `.mpackage` always carries `config.lua`. A module `.xml` uses `--config`
+   * when that was passed, and otherwise a `config.lua` in the same directory.
+   * With neither, the file name is the whole of the metadata, written as a
+   * one-field `config.lua` so the rest of the pipeline stays the same.
    *
    * @private
    * @param {object} ctx - The context object
@@ -369,7 +395,7 @@ export default class Unpack {
    */
   #findConfigLua = async ctx => {
     if(ctx.moduleXml) {
-      const configFile = this.#options.config
+      const configFile = await this.#moduleConfig(ctx.mpackageFile)
 
       if(!configFile) {
         ctx.configData = `mpackage = ${Lua.longString(ctx.mpackageFile.module)}\n`
@@ -377,10 +403,8 @@ export default class Unpack {
         return ctx
       }
 
+      ctx.metadataFile = configFile
       glog.info(c`Reading {other}${configFile.name}{/}`)
-
-      if(!(await configFile.exists))
-        throw Sass.new(`No metadata file '${configFile.path}'.`)
 
       ctx.configData = (await configFile.read()).trim()
       glog.success(c`Found {other}${configFile.name}{/}`)
@@ -416,7 +440,7 @@ export default class Unpack {
   #getMpackageName = ctx => {
     // A module with no metadata file already has its name staged as config
     // data. Announcing a config.lua there would be describing a file we invented.
-    if(!ctx.moduleXml || this.#options.config)
+    if(!ctx.moduleXml || ctx.metadataFile)
       glog.info("Extracting package name from config.lua")
 
     const {mpackage} = this.#parseConfig(ctx.configData)
