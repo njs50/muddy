@@ -315,20 +315,10 @@ export default class Muddy {
 
           node = child
         }
-      } else {
-        // JSON file lives directly under src/, attach it to a child node with
-        // an empty name to distinguish it from the virtual "root".
-        const children = node.get("children")
-        let child = [...children].find(c => c.get("name") === "")
-        if(!child) {
-          child = maptory().set("name", "")
-          children.add(child)
-        }
-
-        node = child
       }
 
-      // Attach JSON file and append its definitions at this leaf node.
+      // The kind directory's own JSON (an empty trail) attaches to the root,
+      // and its entries build in the order listed there.
       node.set("jsonFile", jsonFile)
       const defs = node.get("definitions")
       defs.push(...jsonDefinitions)
@@ -442,73 +432,57 @@ export default class Muddy {
   }
 
   /**
-   * Recursively creates module instances for a package tree node.
+   * Recursively creates module instances for a package tree node, in the order
+   * its JSON lists them.
    *
-   * Creates module instances for all definitions in the tree, wrapping directory
-   * structures in folder modules to preserve the hierarchy.
+   * A level's JSON is its build order. Each entry builds where it is listed: a
+   * script, a folder with `children`, or a folder entry naming one of the
+   * node's subdirectories. That entry builds the subdirectory's folder in its
+   * place, with the entry's attributes. A subdirectory no entry names builds
+   * after the listed entries, in directory order.
+   *
+   * The root is not itself a folder: its modules are its top-level entries.
+   * Any other node with a non-empty name is wrapped so its directory becomes a
+   * folder.
    *
    * @private
    * @param {Function} cl - The module class constructor
    * @param {object} node - The current package tree node
    * @param {boolean} [isRoot=false] - Whether this is the root node
    * @param {object|null} [declared] - The JSON entry declaring this node's
-   *   folder, if the parent level has one
-   * @param {Set<object>} [skip] - Declarations already merged into a folder,
-   *   so they don't also build as modules of their own
+   *   folder, if the parent level lists one
    * @returns {Array<unknown>} Array of module instances
    */
-  #_createModule = (cl, node, isRoot=false, declared=null, skip=new Set()) => {
-    const modules = []
+  #_createModule = (cl, node, isRoot=false, declared=null) => {
     const children = node.get("children")
-
-    // A folder entry in this level's JSON that names one of its
-    // subdirectories declares that subdirectory's folder (to keep it disabled,
-    // say, or give it a script). As in muddler, the two build as one group.
-    // Top-level JSON lives on a nameless child node, so look there too.
-    const levelDefinitions = [
-      ...(node.get("definitions") ?? []),
-      ...[...children]
-        .filter(child => child.get("name") === "")
-        .flatMap(child => child.get("definitions") ?? []),
-    ]
-    const declarations = new Map()
-
-    for(const def of levelDefinitions) {
-      if(def.isFolder === "yes" && def.name && !declarations.has(def.name))
-        declarations.set(def.name, def)
-    }
-
-    const merged = new Set(skip)
-    const declarationFor = child => declarations.get(child.get("name"))
+    const subdirectories = new Map()
 
     for(const child of children) {
-      if(declarationFor(child))
-        merged.add(declarationFor(child))
+      if(!subdirectories.has(child.get("name")))
+        subdirectories.set(child.get("name"), child)
     }
 
-    // Recursively build modules for all children of this node and collect
-    // their resulting modules.
-    for(const child of children) {
-      const childModules = this.#_createModule(
-        cl, child, false, declarationFor(child) ?? null, merged
-      )
-      modules.push(...childModules)
-    }
+    const modules = []
+    const built = new Set()
 
-    // Then this node's own definitions become leaf modules, apart from any
-    // declarations merged into a directory's folder above.
-    const definitions = node.get("definitions")
-    if(definitions && definitions.length > 0) {
-      for(const def of definitions) {
-        if(!merged.has(def))
-          modules.push(this.#definitionModule(cl, def))
+    for(const def of node.get("definitions") ?? []) {
+      const sub = def.isFolder === "yes" && def.name
+        ? subdirectories.get(def.name)
+        : undefined
+
+      if(sub && !built.has(sub)) {
+        built.add(sub)
+        modules.push(...this.#_createModule(cl, sub, false, def))
+      } else {
+        modules.push(this.#definitionModule(cl, def))
       }
     }
 
-    // For the root package node we never create a folder wrapper; its modules
-    // are the concatenation of its direct children and any nameless/top-level
-    // nodes. For any other node with a non-empty name, we wrap its modules in
-    // a folder Script/ScriptGroup so that directory structure is preserved.
+    for(const child of children) {
+      if(!built.has(child))
+        modules.push(...this.#_createModule(cl, child, false, null))
+    }
+
     if(isRoot) {
       node.set("modules", modules)
 
@@ -520,12 +494,14 @@ export default class Muddy {
     if(name.length > 0 && (modules.length > 0 || declared)) {
       // The declared attributes win over the defaults. The directory's
       // contents come first among the children, then the declared ones.
-      const {children: declaredChildren = [], ...attributes} = declared ?? {}
+      const {
+        children: declaredChildren = [], displayName, ...attributes
+      } = declared ?? {}
       const folder = new cl({
         isActive: "yes",
         script: "",
         ...attributes,
-        name,
+        name: displayName ?? name,
         isFolder: "yes",
       }, glog)
 
@@ -554,7 +530,13 @@ export default class Muddy {
    * @returns {unknown} The module instance
    */
   #definitionModule = (cl, def) => {
-    const module = new cl(def, glog)
+    // `name` is the entry's place in its list, and its script's file name. A
+    // `displayName` is the name Mudlet shows, when the two differ.
+    const {displayName, ...rest} = def
+    const module = new cl(
+      displayName === undefined ? def : {...rest, name: displayName},
+      glog
+    )
 
     for(const child of def.children ?? [])
       module.addChild(this.#definitionModule(cl, child))

@@ -264,10 +264,232 @@ describe("unpack command", () => {
 
     it("preserves leaf load-order across the interleaved folder", async() => {
       const defs = await readJSON(path.join(out, "src", "scripts", "scripts.json"))
-      assert.deepEqual(defs.map(e => e.name), ["Zebra", "Alpha"])
+      assert.deepEqual(defs.map(e => e.name), ["Zebra", "MidFolder", "Alpha"])
 
       const inner = await readJSON(path.join(out, "src", "scripts", "MidFolder", "scripts.json"))
       assert.deepEqual(inner.map(e => e.name), ["Inner"])
+    })
+  })
+
+  describe("repeated names", () => {
+    // Two siblings with one name each get their own file. The second is named
+    // with a suffix, and displayName keeps the name Mudlet shows.
+    let out
+    let rebuilt
+
+    before(async() => {
+      const leaf = script => [
+        "<Trigger isActive=\"yes\" isFolder=\"no\">",
+        `<name>same</name><script>${script}</script><packageName/><mCommand/>`,
+        "<regexCodeList><string>p</string></regexCodeList>",
+        "<regexCodePropertyList><integer>0</integer></regexCodePropertyList>",
+        "</Trigger>",
+      ].join("")
+      const xml = [
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+        "<!DOCTYPE MudletPackage>",
+        "<MudletPackage version=\"1.001\"><TriggerPackage>",
+        leaf("-- first"),
+        leaf("-- second"),
+        "</TriggerPackage></MudletPackage>",
+      ].join("\n")
+
+      const dir = path.join(tmpDir, "repeat-src")
+      await write(path.join(dir, "Rep.xml"), xml)
+      await write(path.join(dir, "config.lua"), "mpackage = [[Rep]]\nversion = [[1.0.0]]\n")
+      const zip = new AdmZip()
+      zip.addLocalFolder(dir)
+      const mpackage = path.join(tmpDir, "Rep.mpackage")
+      zip.writeZip(mpackage)
+
+      out = path.join(tmpDir, "repeat-out")
+      const u = await unpack(mpackage, out, "--no-helper")
+      assert.equal(u.code, 0, `unpack failed: ${u.stderr}`)
+
+      rebuilt = await build(out)
+      assert.equal(rebuilt.code, 0, `rebuild failed: ${rebuilt.stderr}`)
+    })
+
+    it("gives each a file of its own, and a displayName for the repeat", async() => {
+      const top = await readJSON(path.join(out, "src", "triggers", "triggers.json"))
+      assert.deepEqual(top.map(e => [e.name, e.displayName]), [["same", undefined], ["same-2", "same"]])
+      assert.equal(await readFile(path.join(out, "src", "triggers", "same.lua"), "utf8"), "-- first")
+      assert.equal(await readFile(path.join(out, "src", "triggers", "same-2.lua"), "utf8"), "-- second")
+    })
+
+    it("rebuilds both under the original name, in order", async() => {
+      const xml = await readFile(path.join(out, "build", "Rep.xml"), "utf8")
+      assert.deepEqual([...xml.matchAll(/<name>same<\/name>/g)].length, 2)
+      assert.ok(xml.indexOf("-- first") < xml.indexOf("-- second"))
+    })
+  })
+
+  describe("XML order kept exactly", () => {
+    // Mudlet stores a group's scripts and folders in one ordered list, so a
+    // script can sit between two folders at any level. Unpack and rebuild must
+    // give back that exact sequence of opening and closing tags.
+    const sequence = xml => [...xml.matchAll(
+      /<(ScriptGroup|Script) [^>]*>\s*<name>([^<]*)<\/name>|<\/(ScriptGroup)>/g
+    )].map(([, tag, name, close]) => close ? `/${close}` : `${tag} ${name}`)
+
+    const leaf = name => [
+      `<Script isActive="yes" isFolder="no"><name>${name}</name>`,
+      `<script>${name}()</script><packageName/><eventHandlerList/></Script>`,
+    ].join("")
+    const folder = (name, ...kids) => [
+      `<ScriptGroup isActive="yes" isFolder="yes"><name>${name}</name>`,
+      "<script></script><packageName/>",
+      ...kids,
+      "</ScriptGroup>",
+    ].join("")
+
+    let original
+    let out
+    let rebuilt
+
+    before(async() => {
+      original = [
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+        "<!DOCTYPE MudletPackage>",
+        "<MudletPackage version=\"1.001\"><ScriptPackage>",
+        folder("G1", leaf("g1a"), folder("G1sub", leaf("deep")), leaf("g1b"), folder("G1tail", leaf("t"))),
+        leaf("B"),
+        folder("G2", leaf("g2a")),
+        leaf("C"),
+        "</ScriptPackage></MudletPackage>",
+      ].join("\n")
+
+      const dir = path.join(tmpDir, "order-src")
+      await write(path.join(dir, "Ord.xml"), original)
+      await write(path.join(dir, "config.lua"), "mpackage = [[Ord]]\nversion = [[1.0.0]]\n")
+      const zip = new AdmZip()
+      zip.addLocalFolder(dir)
+      const mpackage = path.join(tmpDir, "Ord.mpackage")
+      zip.writeZip(mpackage)
+
+      out = path.join(tmpDir, "order-out")
+      const u = await unpack(mpackage, out, "--no-helper")
+      assert.equal(u.code, 0, `unpack failed: ${u.stderr}`)
+
+      rebuilt = await build(out)
+      assert.equal(rebuilt.code, 0, `rebuild failed: ${rebuilt.stderr}`)
+    })
+
+    it("rebuilds every script and folder in the original sequence", async() => {
+      const xml = await readFile(path.join(out, "build", "Ord.xml"), "utf8")
+      assert.deepEqual(sequence(xml), sequence(original))
+    })
+
+    it("lists a script between folders in its JSON, in that place", async() => {
+      const defs = await readJSON(path.join(out, "src", "scripts", "scripts.json"))
+      assert.deepEqual(defs.map(e => e.name), ["G1", "B", "G2", "C"])
+
+      const g1 = await readJSON(path.join(out, "src", "scripts", "G1", "scripts.json"))
+      assert.deepEqual(g1.map(e => e.name), ["g1a", "G1sub", "g1b", "G1tail"])
+    })
+  })
+
+  describe("a root script that follows every folder", () => {
+    // A package can end on a script that must run after every folder, so the
+    // folders' handlers exist first (njs50-tfe's "last script (to trigger
+    // dependencies!)"). Those folders are one contiguous run and the script
+    // is the next, so the parse stores ScriptGroup before Script. Reading the
+    // leaves first writes the script at the front of the kind JSON, and the
+    // build finds that file before any subdirectory, so the script leads the
+    // rebuilt package.
+    const LAST = "last script (to trigger dependencies!)"
+    const names = xml => [...xml.matchAll(/<name>([^<]*)<\/name>/g)].map(m => m[1])
+
+    it("keeps the script last through unpack and rebuild", async() => {
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE MudletPackage>
+<MudletPackage version="1.001">
+  <ScriptPackage>
+    <ScriptGroup isActive="yes" isFolder="yes">
+      <name>Early</name><script></script><packageName/>
+      <Script isActive="yes" isFolder="no">
+        <name>Inside</name><script>i()</script><packageName/><eventHandlerList/>
+      </Script>
+    </ScriptGroup>
+    <ScriptGroup isActive="no" isFolder="yes">
+      <name>Held</name><script></script><packageName/>
+      <Script isActive="yes" isFolder="no">
+        <name>Parked</name><script>p()</script><packageName/><eventHandlerList/>
+      </Script>
+    </ScriptGroup>
+    <Script isActive="yes" isFolder="no">
+      <name>${LAST}</name><script>raiseEvent("go")</script><packageName/><eventHandlerList/>
+    </Script>
+  </ScriptPackage>
+</MudletPackage>`
+      const dir = path.join(tmpDir, "last-src")
+      await write(path.join(dir, "Last.xml"), xml)
+      await write(path.join(dir, "config.lua"), "mpackage = [[Last]]\n")
+
+      const zip = new AdmZip()
+      zip.addLocalFolder(dir)
+      const mpackage = path.join(tmpDir, "Last.mpackage")
+      zip.writeZip(mpackage)
+
+      const out = path.join(tmpDir, "last-out")
+      const unpacked = await unpack(mpackage, out, "--no-helper")
+      assert.equal(unpacked.code, 0, `unpack failed: ${unpacked.stderr}`)
+
+      const defs = await readJSON(path.join(out, "src", "scripts", "scripts.json"))
+      assert.equal(defs.at(-1).name, LAST)
+      assert.ok(defs.findIndex(e => e.name === "Held") < defs.findIndex(e => e.name === LAST))
+
+      const rebuilt = await build(out)
+      assert.equal(rebuilt.code, 0, `rebuild failed: ${rebuilt.stderr}`)
+
+      const found = names(await readFile(path.join(out, "build", "Last.xml"), "utf8"))
+      assert.equal(found.at(-1), LAST)
+      assert.ok(found.indexOf("Early") < found.indexOf(LAST))
+      assert.ok(found.indexOf("Held") < found.indexOf(LAST))
+      assert.ok(found.indexOf("Inside") < found.indexOf(LAST))
+    })
+
+    it("builds entries in the order the JSON lists them", async() => {
+      // The JSON is the build order. Here the trailing script is listed first,
+      // so it builds first, ahead of the folder listed after it.
+      const dir = path.join(tmpDir, "last-json")
+      await write(path.join(dir, "mfile"), JSON.stringify({
+        package: "Listed", version: "1.0.0", author: "t",
+      }, null, 2) + "\n")
+      await write(path.join(dir, "src", "scripts", "scripts.json"), JSON.stringify([
+        {name: LAST, isActive: "yes", isFolder: "no"},
+        {name: "Held", isActive: "no", isFolder: "yes"},
+      ], null, 2) + "\n")
+      await write(path.join(dir, "src", "scripts", "last_script_(to_trigger_dependencies!).lua"), "raiseEvent(\"go\")\n")
+      await write(path.join(dir, "src", "scripts", "Held", "scripts.json"), "[{\"name\":\"Parked\"}]\n")
+      await write(path.join(dir, "src", "scripts", "Held", "Parked.lua"), "p()\n")
+
+      const built = await build(dir)
+      assert.equal(built.code, 0, `build failed: ${built.stderr}`)
+
+      const found = names(await readFile(path.join(dir, "build", "Listed.xml"), "utf8"))
+      assert.equal(found[0], LAST)
+      assert.ok(found.indexOf("Held") > found.indexOf(LAST))
+    })
+
+    it("builds a subfolder no entry names after the listed entries", async() => {
+      const dir = path.join(tmpDir, "unlisted-json")
+      await write(path.join(dir, "mfile"), JSON.stringify({
+        package: "Unlisted", version: "1.0.0", author: "t",
+      }, null, 2) + "\n")
+      await write(path.join(dir, "src", "scripts", "scripts.json"), JSON.stringify([
+        {name: LAST, isActive: "yes", isFolder: "no"},
+      ], null, 2) + "\n")
+      await write(path.join(dir, "src", "scripts", "last_script_(to_trigger_dependencies!).lua"), "raiseEvent(\"go\")\n")
+      await write(path.join(dir, "src", "scripts", "Early", "scripts.json"), "[{\"name\":\"Inside\"}]\n")
+      await write(path.join(dir, "src", "scripts", "Early", "Inside.lua"), "i()\n")
+
+      const built = await build(dir)
+      assert.equal(built.code, 0, `build failed: ${built.stderr}`)
+
+      const found = names(await readFile(path.join(dir, "build", "Unlisted.xml"), "utf8"))
+      assert.equal(found[0], LAST)
+      assert.ok(found.indexOf("Early") > found.indexOf(LAST))
     })
   })
 
@@ -323,7 +545,7 @@ describe("unpack command", () => {
 
     it("keeps the folder's leaves, in document order across the subfolder", async() => {
       const defs = await readJSON(path.join(out, "src", "scripts", "Outer", "scripts.json"))
-      assert.deepEqual(defs.map(e => e.name), ["First", "Second"])
+      assert.deepEqual(defs.map(e => e.name), ["First", "Nested", "Second"])
     })
 
     it("recurses into the nested subfolder", async() => {
@@ -890,7 +1112,9 @@ describe("unpack command", () => {
     it("unpacks the script back inside the subfolder", async() => {
       const defs = await readJSON(path.join(out, "src", "scripts", "scripts", "scripts.json"))
       assert.deepEqual(defs.map(e => e.name), ["inner"])
-      assert.ok(!await exists(path.join(out, "src", "scripts", "scripts.json")))
+
+      const kind = await readJSON(path.join(out, "src", "scripts", "scripts.json"))
+      assert.deepEqual(kind.map(e => [e.name, e.isFolder]), [["scripts", "yes"]])
     })
   })
 
@@ -1191,10 +1415,19 @@ describe("unpack command", () => {
       rebuilt = await build(out)
     })
 
-    it("merges same-named sibling folders, with a warning", async() => {
+    it("keeps same-named sibling folders as separate groups", async() => {
+      // The first G is the directory. The repeat gets a directory of its own,
+      // G-2, and displayName G, so both groups survive in their order.
       const g = await readJSON(path.join(out, "src", "triggers", "G", "triggers.json"))
-      assert.deepEqual(g.map(e => e.name), ["one", "two"])
-      assert.match(unpacked.stdout + unpacked.stderr, /'G'.*merged/)
+      assert.deepEqual(g.map(e => e.name), ["one"])
+
+      const repeat = await readJSON(path.join(out, "src", "triggers", "G-2", "triggers.json"))
+      assert.deepEqual(repeat.map(e => e.name), ["two"])
+
+      const top = await readJSON(path.join(out, "src", "triggers", "triggers.json"))
+      const entry = top.find(e => e.name === "G-2")
+      assert.equal(entry.displayName, "G")
+      assert.equal(entry.isFolder, "yes")
     })
 
     it("keeps a folder whose name can't be a directory as a JSON folder", async() => {
@@ -1468,9 +1701,10 @@ describe("unpack command", () => {
       assert.deepEqual(inner.map(e => [e.name, e.isActive]), [["Inner", "no"]])
     })
 
-    it("declares nothing for a plain enabled folder, and a merged folder once", async() => {
+    it("lists every folder in XML order, a repeated name under a suffix", async() => {
       const top = await readJSON(path.join(out, "src", "triggers", "triggers.json"))
-      assert.deepEqual(top.map(e => e.name).sort(), ["Dup", "Off"])
+      assert.deepEqual(top.map(e => e.name), ["Off", "Outer", "Dup", "Dup-2"])
+      assert.equal(top[3].displayName, "Dup")
     })
 
     it("rebuilds each folder with its own attributes", async() => {
@@ -1479,11 +1713,12 @@ describe("unpack command", () => {
       const xml = await readFile(path.join(out, "build", "Dis.xml"), "utf8")
       assert.deepEqual(groupTag(xml).sort(), [
         ["Dup", "no", ""],
+        ["Dup", "yes", ""],
         ["Inner", "no", ""],
         ["Off", "no", "-- group"],
         ["Outer", "yes", ""],
       ])
-      assert.match(xml, /<name>Dup<\/name>[\s\S]*<name>one<\/name>[\s\S]*<name>two<\/name>/)
+      assert.match(xml, /<name>Dup<\/name>[\s\S]*<name>one<\/name>[\s\S]*<name>Dup<\/name>[\s\S]*<name>two<\/name>/)
     })
   })
 
@@ -1538,10 +1773,11 @@ describe("unpack command", () => {
       rebuilt = await build(out)
     })
 
-    it("keeps a folder entry only where the folder has settings", async() => {
+    it("lists every folder, with the settings it has", async() => {
       const triggers = await readJSON(path.join(out, "src", "triggers", "triggers.json"))
-      assert.deepEqual(triggers.map(e => e.name), ["Pat"])
+      assert.deepEqual(triggers.map(e => e.name), ["Pat", "Plain"])
       assert.equal(triggers[0].isFolder, "yes")
+      assert.equal(triggers[1].isFolder, "yes")
 
       const aliases = await readJSON(path.join(out, "src", "aliases", "aliases.json"))
       assert.deepEqual(aliases.map(e => [e.name, e.regex]), [["Ag", "^go$"]])

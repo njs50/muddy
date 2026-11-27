@@ -177,7 +177,10 @@ somewhere else. With neither, the package name is the file name.
 It reconstructs the project the way you'd expect — definitions, scripts,
 load-order within each list, folders, resources, and metadata all come back —
 including pattern types, key chords, trigger highlights, and event handlers.
-Edit and rebuild like any muddy project.
+Each `<type>.json` lists its level's scripts, groups, and folders in the order
+they appear in the package, and a rebuild emits them in that order. A name a
+sibling already has gets a `-2` suffix on its file or folder, and `displayName`
+keeps the name Mudlet shows. Edit and rebuild like any muddy project.
 
 Two conveniences come along for the ride:
 

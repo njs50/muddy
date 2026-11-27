@@ -236,13 +236,11 @@ export default class Unpack {
   #claims = new Map()
   /**
    * JSON entries gathered for each directory, written once every module has
-   * been placed, so folders merged into one directory share one JSON file.
+   * been placed, so the folders in one directory share one JSON file.
    *
    * @type {Map<string, {directory: DirectoryObject, kind: string, entries: Array<object>}>}
    */
   #pending = new Map()
-  /** @type {Map<string, string>} See {@link Unpack.#bareFolder}. */
-  #bareFolders = new Map()
 
   /**
    * Unpacks an mpackage, or a Mudlet module `.xml`, into a project directory.
@@ -548,11 +546,13 @@ export default class Unpack {
    * each as a leaf or a folder.
    *
    * xmlbuilder2's object format collapses siblings to per-tag keys
-   * (`{Script: [...], ScriptGroup: [...]}`) only when each tag forms a
-   * contiguous run — which is all muddy ever emits. Packages from muddler or a
-   * Mudlet export can interleave leaves and folders, and those parse into a
-   * mixed-content `"#"` array preserving document order. Handle both, so any
-   * package round-trips rather than silently extracting to nothing.
+   * (`{ScriptGroup: [...], Script: [...]}`) only when each tag forms a
+   * contiguous run — which is all muddy ever emits. Key order follows the
+   * document, so a script that follows every folder stays after them.
+   * Packages from muddler or a Mudlet export can interleave leaves and
+   * folders, and those parse into a mixed-content `"#"` array preserving
+   * document order. Handle both, so any package round-trips rather than
+   * silently extracting to nothing.
    *
    * @private
    * @param {object} node - The parent package/group element
@@ -576,10 +576,18 @@ export default class Unpack {
       ])
     }
 
-    return [
-      ...tag(node[leafTag], false),
-      ...tag(node[groupTag], true),
-    ]
+    // Contiguous runs collapse to one key per tag, in document order. Listing
+    // the leaves first would move a trailing script ahead of the folders.
+    const ordered = []
+
+    for(const [key, value] of Object.entries(node)) {
+      if(key === leafTag)
+        ordered.push(...tag(value, false))
+      else if(key === groupTag)
+        ordered.push(...tag(value, true))
+    }
+
+    return ordered
   }
 
   /**
@@ -596,33 +604,31 @@ export default class Unpack {
    */
   #writeNodes = async(single, kind, nodes, directory) => {
     const entries = this.#entriesFor(kind, directory)
+    const listed = new Set()
 
     for(const {node, isFolder} of nodes) {
-      if(isFolder) {
-        const name = field(node, "name")
+      const name = this.#listName(listed, field(node, "name"))
+      const placement = isFolder && this.#directoryFor(directory, name)
 
-        const placement = this.#directoryFor(directory, name)
+      if(placement) {
+        // The folder's entry takes its place in the list, so the build can
+        // place it where the XML had it.
+        entries.push(await this.#declareFolder(
+          single, kind, node, directory, name
+        ))
 
-        if(placement) {
-          if(placement === "new") {
-            const declaration =
-              await this.#declareFolder(single, kind, node, directory)
+        await this.#writeNodes(
+          single, kind, this.#childrenOf(node, single),
+          directory.getDirectory(name)
+        )
 
-            if(declaration)
-              entries.push(declaration)
-          }
-
-          await this.#writeNodes(
-            single, kind, this.#childrenOf(node, single),
-            directory.getDirectory(name)
-          )
-
-          continue
-        }
+        continue
       }
 
       entries.push(
-        await this.#writeDefinition(single, kind, node, isFolder, directory)
+        await this.#writeDefinition(
+          single, kind, node, isFolder, directory, name
+        )
       )
     }
   }
@@ -674,63 +680,85 @@ export default class Unpack {
   }
 
   /**
-   * Whether a folder can unpack as a subdirectory named after it. That takes
-   * a name the filesystem keeps exactly as written, not already taken by a
-   * file or a differently-cased folder. A folder repeating an exact sibling
-   * name shares that directory, merged, as muddler merges them on build.
+   * The name an entry takes in its JSON list. A name the list already holds
+   * gets the next free `-N` suffix, and the entry keeps the module's own name
+   * as its `displayName`. A nameless entry keeps its empty name.
+   *
+   * @private
+   * @param {Set<string>} listed - Names already taken in this list
+   * @param {string} name - The module's own name
+   * @returns {string} The name the entry takes in the list
+   */
+  #listName = (listed, name) => {
+    if(!name)
+      return name
+
+    let candidate = name
+
+    for(let n = 2; listed.has(candidate); n++)
+      candidate = `${name}-${n}`
+
+    listed.add(candidate)
+
+    return candidate
+  }
+
+  /**
+   * Gives a definition its list name. When that differs from the module's own
+   * name, the module's name moves to `displayName`, which the build reads back.
+   *
+   * @private
+   * @param {object} definition - The JSON definition, named as the module is
+   * @param {string} name - The name the entry takes in its list
+   * @returns {object} The definition under its list name
+   */
+  #named = (definition, name) => {
+    if(name === definition.name)
+      return definition
+
+    const {name: _name, ...rest} = definition
+
+    return {name: name, displayName: definition.name, ...rest}
+  }
+
+  /**
+   * Whether a folder gets a subdirectory named after it. That takes a name the
+   * filesystem keeps exactly as written, not already taken by a file or a
+   * folder in this directory. Otherwise the folder stays in the JSON, with its
+   * children inline.
    *
    * @private
    * @param {DirectoryObject} directory - The parent directory
-   * @param {string} name - The folder name
-   * @returns {"new"|"merge"|false} Whether the folder gets a directory of its
-   *   own, shares one with a same-named sibling, or stays in the JSON
+   * @param {string} name - The name the folder takes in its list
+   * @returns {"new"|false} "new" when the folder gets a directory of its own
    */
   #directoryFor = (directory, name) => {
     if(!name || FileSystem.sanitize(name) !== name)
       return false
 
-    const prior = this.#claim(directory, name, "directory", name)
-
-    if(!prior)
-      return "new"
-
-    if(prior.as === "directory" && prior.name === name) {
-      glog.warn(
-        `Folder '${name}' appears more than once in `+
-        `${directory.relativeTo(this.#projectDirectory)}; merged their contents.`
-      )
-
-      return "merge"
-    }
-
-    return false
+    return this.#claim(directory, name, "directory", name) ? false : "new"
   }
 
   /**
-   * A directory carries a folder's contents but not its own settings. When
-   * the folder differs from what a bare directory builds as (it is disabled,
-   * has a script, a trigger group's patterns, an alias group's regex, …),
-   * declare it beside its directory: an entry in the parent's JSON, its script
-   * in the parent's `.lua`. The build merges the two back into one group, as
-   * muddler does.
+   * A directory carries a folder's contents but not its own settings, so the
+   * folder gets an entry in the parent's JSON beside its directory: its
+   * settings there, its script in the parent's `.lua`. The entry sits where
+   * the folder sits in the XML, and the build merges the two back into one
+   * group.
    *
    * @private
    * @param {string} single - The singular module type
    * @param {string} kind - The plural module type
    * @param {object} node - The parsed folder node
    * @param {DirectoryObject} directory - The parent directory
-   * @returns {Promise<object|null>} The declaration, or null when none is needed
+   * @returns {Promise<object>} The declaration, in the parent's order
    */
-  #declareFolder = async(single, kind, node, directory) => {
+  #declareFolder = async(single, kind, node, directory, name) => {
     const script = field(node, "script")
-    const declaration = {
+    const declaration = this.#named({
       ...this.#reverseDefinition(single, fields(node)),
       isFolder: "yes",
-    }
-    const {name: _name, ...settings} = declaration
-
-    if(!script && JSON.stringify(settings) === this.#bareFolder(single, kind))
-      return null
+    }, name)
 
     await this.#writeScript(kind, declaration, script, directory)
 
@@ -775,13 +803,13 @@ export default class Unpack {
    * @param {DirectoryObject} directory - The directory holding the JSON file
    * @returns {Promise<object>} The JSON definition
    */
-  #writeDefinition = async(single, kind, node, isFolder, directory) => {
+  #writeDefinition = async(single, kind, node, isFolder, directory, name) => {
     // A folder keeps its own settings (a trigger group's patterns, an alias
     // group's regex, …) just as a leaf does.
-    const definition = {
+    const definition = this.#named({
       ...this.#reverseDefinition(single, fields(node)),
       isFolder: isFolder ? "yes" : "no",
-    }
+    }, name)
     const script = field(node, "script")
 
     await this.#writeScript(kind, definition, script, directory)
@@ -790,42 +818,18 @@ export default class Unpack {
 
     if(children.length > 0) {
       definition.children = []
+      const listed = new Set()
 
       for(const child of children) {
+        const childName = this.#listName(listed, field(child.node, "name"))
+
         definition.children.push(await this.#writeDefinition(
-          single, kind, child.node, child.isFolder, directory
+          single, kind, child.node, child.isFolder, directory, childName
         ))
       }
     }
 
     return definition
-  }
-
-  /**
-   * What a folder built from a bare directory reads back as, settings only,
-   * serialized for comparison. Made by building that folder and reading its
-   * XML the way a package is read, so it tracks the modules' own defaults.
-   *
-   * @private
-   * @param {string} single - The singular module type
-   * @param {string} kind - The plural module type
-   * @returns {string} The bare folder's settings as JSON
-   */
-  #bareFolder = (single, kind) => {
-    if(!this.#bareFolders.has(kind)) {
-      const folder = new Type.CLASS[kind]({name: "bare", isFolder: "yes"}, glog)
-      const xml = folder.toXMLFragment().end()
-      const parsed = create(shieldEntities(xml)).end({format: "object"})
-      const node = parsed[`${Util.capitalize(single)}Group`]
-      const {name: _name, ...settings} = {
-        ...this.#reverseDefinition(single, fields(node)),
-        isFolder: "yes",
-      }
-
-      this.#bareFolders.set(kind, JSON.stringify(settings))
-    }
-
-    return this.#bareFolders.get(kind)
   }
 
   /**
