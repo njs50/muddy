@@ -607,7 +607,9 @@ export default class Unpack {
     const listed = new Set()
 
     for(const {node, isFolder} of nodes) {
-      const name = this.#listName(listed, field(node, "name"))
+      const name = this.#listName(
+        listed, directory, field(node, "name"), isFolder
+      )
       const placement = isFolder && this.#directoryFor(directory, name)
 
       if(placement) {
@@ -680,28 +682,56 @@ export default class Unpack {
   }
 
   /**
-   * The name an entry takes in its JSON list. A name the list already holds
-   * gets the next free `-N` suffix, and the entry keeps the module's own name
-   * as its `displayName`. A nameless entry keeps its empty name.
+   * The name an entry takes in its JSON list and on disk. A name the list
+   * already holds, or one whose file (or, for a folder, directory) the
+   * directory already holds, gets the next free `-N` suffix. The entry keeps
+   * the module's own name as its `displayName`. A nameless entry keeps its
+   * empty name.
+   *
+   * Filesystems may ignore case, so the check is made without it, as the
+   * claims are.
    *
    * @private
    * @param {Set<string>} listed - Names already taken in this list
+   * @param {DirectoryObject} directory - The directory holding the JSON file
    * @param {string} name - The module's own name
+   * @param {boolean} isFolder - Whether the module is a folder
    * @returns {string} The name the entry takes in the list
    */
-  #listName = (listed, name) => {
+  #listName = (listed, directory, name, isFolder) => {
     if(!name)
       return name
 
+    const taken = candidate => {
+      const file = Lua.fileName(candidate)
+      const keys = file ? [`${file}.lua`] : []
+
+      if(isFolder && FileSystem.sanitize(candidate) === candidate)
+        keys.push(candidate)
+
+      return keys.some(key => this.#isTaken(directory, key))
+    }
+
     let candidate = name
 
-    for(let n = 2; listed.has(candidate); n++)
+    for(let n = 2; listed.has(candidate) || taken(candidate); n++)
       candidate = `${name}-${n}`
 
     listed.add(candidate)
 
     return candidate
   }
+
+  /**
+   * Whether a name is already claimed in a directory, without case.
+   *
+   * @private
+   * @param {DirectoryObject} directory - The directory
+   * @param {string} name - The file or directory name
+   * @returns {boolean} True when something in the directory holds the name
+   */
+  #isTaken = (directory, name) =>
+    this.#claims.get(directory.path)?.has(name.toLowerCase()) ?? false
 
   /**
    * Gives a definition its list name. When that differs from the module's own
@@ -821,7 +851,9 @@ export default class Unpack {
       const listed = new Set()
 
       for(const child of children) {
-        const childName = this.#listName(listed, field(child.node, "name"))
+        const childName = this.#listName(
+          listed, directory, field(child.node, "name"), child.isFolder
+        )
 
         definition.children.push(await this.#writeDefinition(
           single, kind, child.node, child.isFolder, directory, childName
@@ -834,7 +866,8 @@ export default class Unpack {
 
   /**
    * Gives a module its sibling `.lua`, or keeps the script inline in its JSON
-   * entry when the filename is taken or the name has none.
+   * entry when the name has no filename. A taken filename is not expected
+   * here, as `#listName` has already suffixed the name.
    *
    * @private
    * @param {string} kind - The plural module type

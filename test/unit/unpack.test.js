@@ -1431,7 +1431,7 @@ describe("unpack command", () => {
     })
 
     it("keeps a folder whose name can't be a directory as a JSON folder", async() => {
-      for(const [name, child] of [["Combat/Healing", "heal"], ["..", "dots"], ["", "anon"], ["x.lua", "y"]]) {
+      for(const [name, child] of [["Combat/Healing", "heal"], ["..", "dots"], ["", "anon"]]) {
         const folder = byName(top, name)
         assert.ok(folder, `folder ${JSON.stringify(name)} should be a JSON entry`)
         assert.equal(folder.isFolder, "yes")
@@ -1441,25 +1441,39 @@ describe("unpack command", () => {
       assert.ok(!await exists(path.join(out, "src", "triggers", "Combat")))
     })
 
-    it("gives the first leaf the .lua and inlines the script of any that collide", async() => {
+    it("gives a folder whose name is a leaf's .lua its own directory", async() => {
+      // The leaf x owns x.lua, so the folder becomes x.lua-2 with displayName.
+      const folder = await readJSON(path.join(out, "src", "triggers", "x.lua-2", "triggers.json"))
+      assert.deepEqual(folder.map(e => e.name), ["y"])
+
+      const entry = top.find(e => e.name === "x.lua-2")
+      assert.equal(entry.displayName, "x.lua")
+      assert.equal(entry.isFolder, "yes")
+    })
+
+    it("gives each leaf its own .lua, suffixing names whose files collide", async() => {
       const lua = name => readFile(path.join(out, "src", "triggers", name), "utf8")
 
       assert.equal(await lua("a_b.lua"), "-- ab1")
       assert.equal(byName(top, "a b").script, undefined)
-      assert.equal(byName(top, "a_b").script, "-- ab2")
+      assert.equal(await lua("a_b-2.lua"), "-- ab2")
+      assert.equal(byName(top, "a_b-2").displayName, "a_b")
 
       assert.equal(await lua("Foo.lua"), "-- F1")
-      assert.equal(byName(top, "foo").script, "-- F2")
+      assert.equal(byName(top, "foo-2").script, undefined)
+      assert.equal(await lua("foo-2.lua"), "-- F2")
+      assert.equal(byName(top, "foo-2").displayName, "foo")
 
       assert.equal(await lua("x.lua"), "-- x")
       const nameless = top.find(e => e.name === "" && e.isFolder === "no")
       assert.equal(nameless.script, "-- nameless")
     })
 
-    it("gives a colliding leaf with no script the .lua, moving the other inline", async() => {
-      assert.equal(await readFile(path.join(out, "src", "triggers", "c_d.lua"), "utf8"), "")
-      assert.equal(byName(top, "c d").script, "-- cd")
-      assert.equal(byName(top, "c_d").script, undefined)
+    it("suffixes an empty leaf whose .lua a colliding name already holds", async() => {
+      assert.equal(await readFile(path.join(out, "src", "triggers", "c_d.lua"), "utf8"), "-- cd")
+      assert.equal(byName(top, "c d").script, undefined)
+      assert.equal(await readFile(path.join(out, "src", "triggers", "c_d-2.lua"), "utf8"), "")
+      assert.equal(byName(top, "c_d-2").displayName, "c_d")
     })
 
     it("rebuilds every module with its own script", async() => {
@@ -1482,7 +1496,7 @@ describe("unpack command", () => {
 
       assert.match(xml, /<name>c_d<\/name>\s*<script\/>/)
 
-      for(const name of ["G", "Combat/Healing", "..", "", "x.lua"]) {
+      for(const name of ["G", "Combat/Healing", "..", ""]) {
         const tag = name
           ? `<name>${name.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}</name>`
           : "<name/>"
